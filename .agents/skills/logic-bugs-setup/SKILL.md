@@ -18,8 +18,9 @@ theirs to decide. Install only what the chosen techniques need.
 
 It finds the languages in the repo and prints one row per tool: `ok`, `MISSING` with an
 install hint, or `n/a` where no usable tool exists. It changes nothing. Python tools are
-probed in `REPO_DIR/.venv/bin/python` if that exists, else `python3`; set `PYTHON=` to
-probe another interpreter. For a monorepo, run it once per package directory.
+probed in `REPO_DIR/.venv/bin/python` (or `REPO_DIR/.venv/Scripts/python.exe` on Windows
+Git Bash) if that exists, else `python3`; set `PYTHON=` to probe another interpreter. For a
+monorepo, run it once per package directory.
 
 ## 2. Choose the techniques
 
@@ -63,7 +64,7 @@ will be installed, where it goes, and roughly how large it is. Who does what:
 
 | Kind of install | Who runs it |
 |---|---|
-| Needs root or the system package manager (clang, AFL++, gdb, tmux, Docker, Mull) | The user. Give them the exact command for their OS and wait |
+| Needs root or the system package manager (clang, AFL++, gdb, tmux, Docker, Mull, coreutils) | The user. Give them the exact command for their OS and wait |
 | Into the user's home (`cargo install`, `go install`, `dotnet tool install --global`, `docker pull`) | You, after the user agrees |
 | Into the project's environment without touching tracked files | You, after the user agrees |
 | Changes a tracked file (`package.json`, a lockfile, `pyproject.toml`, `.config/dotnet-tools.json`) | Only if the user asks for it. Prefer the forms below |
@@ -82,8 +83,16 @@ Installs that leave tracked files alone:
 | KLEE | `docker pull klee/klee:3.1` (several GB) |
 | universalmutator | `pip install universalmutator` in any venv |
 
-Mull has packages for Debian/Ubuntu (its apt repo) and macOS (Homebrew) only. Elsewhere
-use universalmutator, or run Mull in a container.
+Platform notes:
+- **macOS:** install `brew install coreutils` (for `gtimeout`) and `brew install llvm`
+  (Apple Clang has no libFuzzer). Mull is available via its Homebrew tap.
+- **Linux:** Mull has apt packages for Debian/Ubuntu only; on Arch, Fedora or openSUSE use
+  `universalmutator` or run Mull in a container.
+- **Windows:** recommend **WSL2** for full coverage. Native Windows supports review, proof,
+  StrykerJS, Stryker.NET, `cargo-mutants`, `gremlins`, `universalmutator`, and (via Git
+  Bash) `go test -fuzz`, Jazzer.js, SharpFuzz, LLVM libFuzzer, CrossHair and angr;
+  POSIX-only tools (`AFL++`, `Atheris`, `Kani`, `mutmut`, `Mull`, `tmux`, Docker KLEE
+  mounts) require WSL2.
 
 Some setups add files to the repo: a fuzz target, `cargo fuzz init` (a `fuzz/` crate), a
 C# fuzz project, a `[tool.mutmut]` section. Keep them on the audit branch and tell the

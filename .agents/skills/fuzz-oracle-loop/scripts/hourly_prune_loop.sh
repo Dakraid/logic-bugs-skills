@@ -19,7 +19,7 @@ Usage: hourly_prune_loop.sh --build CMD --fuzz CMD [options]
                       ./fuzz_parser                          (clang -fsanitize=fuzzer,undefined)
                       .venv/bin/python fuzz_parser.py        (Atheris)
                       cargo +nightly fuzz run parser --      (cargo-fuzz)
-                      npx jazzer fuzz_parser --              (Jazzer.js)
+                      npx jazzer ./fuzz_parser --sync --     (Jazzer.js)
   --replay CMD      Replays one input; @@ is replaced by the input path.
                     Default: "<--fuzz> @@" (libFuzzer) or "<--afl-target>" (AFL++).
                     cargo-fuzz needs: "cargo +nightly fuzz run parser @@"
@@ -34,7 +34,7 @@ Usage: hourly_prune_loop.sh --build CMD --fuzz CMD [options]
 
 Env: SLICES (8), SLICE_SECONDS (3600), REPLAY_TIMEOUT (30),
      LIBFUZZER_FLAGS (-fork=1 -ignore_crashes=1 -ignore_timeouts=1 -ignore_ooms=1;
-                      set it empty for fuzzers without fork mode: Atheris, Jazzer.js)
+                      set it empty for fuzzers without fork mode: Atheris, Jazzer.js, SharpFuzz)
 EOF
 }
 
@@ -69,6 +69,61 @@ done
 die() { echo "hourly_prune_loop: $*" >&2; exit 1; }
 log() { echo "[$(date '+%F %T')] $*"; }
 
+# Portable helpers for GNU/Linux, macOS (BSD), and Windows Git Bash.
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_BIN=timeout
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_BIN=gtimeout
+else
+  die "timeout not found (install coreutils; on macOS: brew install coreutils)"
+fi
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | cut -d' ' -f1
+  else
+    die "neither sha256sum nor shasum found"
+  fi
+}
+
+rel_to_pwd() {
+  local target=$1 rel
+  if rel=$(realpath --relative-to=. "$target" 2>/dev/null); then
+    echo "$rel"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1]))' "$target"
+  else
+    local p=$PWD
+    if [[ $target == "$p" ]]; then
+      echo "."
+    elif [[ $target == "$p"/* ]]; then
+      echo "${target#"$p"/}"
+    else
+      echo "$target"
+    fi
+  fi
+}
+
+prune_line() { # $1 = file, $2 = 1-based line number
+  local f=$1 ln=$2 tmp py=0
+  [[ $f == *.py ]] && py=1
+  tmp=$(mktemp)
+  awk -v ln="$ln" -v py="$py" '
+    NR == ln {
+      match($0, /^[[:space:]]*/)
+      indent = substr($0, 1, RLENGTH)
+      rest = substr($0, RLENGTH + 1)
+      if (py) print indent "pass  # PRUNED_ORACLE " rest
+      else    print indent "// PRUNED_ORACLE " rest
+      next
+    }
+    { print }
+  ' "$f" > "$tmp" && cat "$tmp" > "$f"
+  rm -f "$tmp"
+}
+
 [[ -n $build ]] || die "--build is required"
 case $engine in
   libfuzzer)
@@ -83,9 +138,9 @@ case $engine in
   go)
     [[ $go_fuzz =~ ^Fuzz[A-Za-z0-9_]*$ ]] || die "--go-fuzz must be a fuzz function name such as FuzzParse"
     go_dir=$(go list -f '{{.Dir}}' "$go_pkg") || die "go list failed for package $go_pkg"
-    go_dir=$(realpath --relative-to=. "$go_dir")/testdata/fuzz/$go_fuzz
+    go_dir=$(rel_to_pwd "$go_dir")/testdata/fuzz/$go_fuzz
     # go test only replays inputs that sit in testdata/fuzz/<Fuzz>/, so the repro copies its input there.
-    replay=${replay:-"d=$(printf %q "$go_dir"); mkdir -p \"\$d\" && cp @@ \"\$d/llm_poc\" && go test $(printf %q "$go_pkg") -run '^$go_fuzz\$/^llm_poc\$'; rc=\$?; rm -f \"\$d/llm_poc\"; exit \$rc"} ;;
+    replay=${replay:-"d=$(printf %q "$go_dir"); trap 'rm -f \"\$d/llm_poc\"' EXIT; mkdir -p \"\$d\" && cp @@ \"\$d/llm_poc\" && go test $(printf %q "$go_pkg") -run '^$go_fuzz\$/^llm_poc\$'"} ;;
   *) die "unknown engine: $engine" ;;
 esac
 [[ $replay == *@@* ]] || die "--replay must contain @@"
@@ -97,9 +152,32 @@ mkdir -p "$out" "$work" "$corpus"
 [[ -f $out/pruned.tsv ]] || printf 'slice\toracle_id\tfile:line\n' > "$out/pruned.tsv"
 : > "$work/seen"; : > "$work/sigs"  # per run: restored oracles must be attributable and prunable again
 
+norm_dir() {
+  local d=${1#./}
+  d=${d%/}
+  echo "$d"
+}
+work_norm=$(norm_dir "$work")
+out_norm=$(norm_dir "$out")
+
 src_globs=()
 for e in c cc cpp cxx h hh hpp rs py go js mjs cjs jsx ts mts cts tsx cs; do src_globs+=(--include="*.$e"); done
-grep_src() { grep -rnHIE "${src_globs[@]}" --exclude-dir=.git --exclude-dir=node_modules --exclude-dir="$(basename "$work")" "$@" "${srcs[@]}" || true; }
+grep_src() {
+  grep -rnHIE "${src_globs[@]}" \
+    --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=.venv \
+    --exclude-dir=target --exclude-dir=vendor \
+    "$@" "${srcs[@]}" 2>/dev/null \
+  | awk -v w="$work_norm" -v o="$out_norm" '
+      {
+        p = $0
+        sub(/:.*/, "", p)
+        sub(/^\.\//, "", p)
+        if (w != "" && w != "." && (p == w || index(p, w "/") == 1)) next
+        if (o != "" && o != "." && (p == o || index(p, o "/") == 1)) next
+        print
+      }
+    ' || true
+}
 
 # Next free PoC number, so reruns never overwrite earlier PoCs.
 n=$(find "$out" -maxdepth 1 -name 'poc_*.bin' | sed -E 's/.*poc_0*([0-9]+)\.bin$/\1/' | sort -n | tail -n1)
@@ -107,10 +185,12 @@ n=${n:-0}
 
 archive_crash() { # $1 = crash file, $2 = slice; appends triggered oracle IDs to $work/triggered
   local f=$1 slice=$2 sum id rc=0 ids sig tmp=$work/replay.out
-  sum=$(sha256sum "$f" | cut -d' ' -f1)
+  sum=$(sha256_file "$f")
   grep -qx "$sum" "$work/seen" && return 0
   echo "$sum" >> "$work/seen"
-  timeout "$REPLAY_TIMEOUT" bash -c "${replay//@@/$(printf %q "$f")}" > "$tmp" 2>&1 || rc=$?
+  "$TIMEOUT_BIN" "$REPLAY_TIMEOUT" bash -c "${replay//@@/$(printf %q "$f")}" > "$tmp" 2>&1 || rc=$?
+  # If a Go replay was killed by SIGKILL on timeout, make sure llm_poc does not linger in testdata/.
+  [[ $engine != go ]] || rm -f "$go_dir/llm_poc"
   ids=$(grep -oE 'LLM_ORACLE_ID:[A-Za-z0-9_]+' "$tmp" | cut -d: -f2 | sort -u | paste -sd, - || true)
   # One PoC per signature: the oracle-ID set, else the first assertion/sanitizer/panic line.
   sig=${ids:-$(grep -m1 -E 'Assertion|SUMMARY:|panicked at|Error:' "$tmp" || echo "exit $rc")}
@@ -135,11 +215,7 @@ prune() { # $1 = oracle ID, $2 = slice
   hits=$(grep_src "$pat" | grep -v PRUNED_ORACLE || true)
   [[ -n $hits ]] || { log "  $oid: no live marker in sources (already pruned?)"; return 0; }
   while IFS=: read -r file line _; do
-    if [[ $file == *.py ]]; then
-      sed -i -E "${line}s/^([[:space:]]*)(.*)$/\\1pass  # PRUNED_ORACLE \\2/" "$file"
-    else
-      sed -i -E "${line}s|^([[:space:]]*)(.*)$|\\1// PRUNED_ORACLE \\2|" "$file"
-    fi
+    prune_line "$file" "$line"
     printf '%s\t%s\t%s:%s\n' "$slice" "$oid" "$file" "$line" >> "$out/pruned.tsv"
     log "  pruned $oid at $file:$line"
   done <<< "$hits"
@@ -158,20 +234,38 @@ collect() { # $1 = slice; archives the new crashes in "${crashes[@]}", prunes wh
   bash -c "$build" > "$work/build.log" 2>&1 || die "rebuild failed after pruning, see $work/build.log"
 }
 
-live=$(grep_src 'LLM_ORACLE_ID' | grep -v PRUNED_ORACLE || true)
+live=$(grep_src 'LLM_ORACLE_ID:' | grep -v PRUNED_ORACLE || true)
 [[ -n $live ]] || log "warning: no live LLM_ORACLE_ID markers under: ${srcs[*]}"
 # Pruning comments out one line, so each oracle must be one line carrying both tags
 # (a formatter that wrapped the statement would leave half of it behind).
-bad=$(grep -vE 'LLM_ORACLE_ID:([A-Za-z0-9_]+).*LLM_ORACLE_ID: \1([^A-Za-z0-9_]|$)' <<< "$live" || true)
+bad=
+if [[ -n $live ]]; then
+  bad=$(awk '
+    {
+      s = $0
+      sub(/^[^:]*:[0-9]+:/, "", s)
+      if (match(s, /LLM_ORACLE_ID:[A-Za-z0-9_]+/)) {
+        id = substr(s, RSTART + 14, RLENGTH - 14)
+        rest = substr(s, RSTART + RLENGTH)
+        if (match(rest, "LLM_ORACLE_ID: " id "([^A-Za-z0-9_]|$)")) next
+      }
+      print $0
+    }
+  ' <<< "$live")
+fi
 [[ -z $bad ]] || die "oracle lines without both tags (message 'LLM_ORACLE_ID:<ID>' and trailing comment 'LLM_ORACLE_ID: <ID>') on one line:
 $bad"
-log "initial build ($(grep -c . <<< "$live" || true) live oracle lines)"
+live_count=0
+[[ -z $live ]] || live_count=$(wc -l <<< "$live" | tr -d ' ')
+log "initial build ($live_count live oracle lines)"
 bash -c "$build" > "$work/build.log" 2>&1 || die "build failed, see $work/build.log"
 
 for ((slice = 1; slice <= SLICES; slice++)); do
-  crashdir="$work/slice_$slice"; mkdir -p "$crashdir"
+  crashdir="$work/slice_$slice"
+  rm -rf "$crashdir" && mkdir -p "$crashdir"
   log "slice $slice/$SLICES: fuzzing ${SLICE_SECONDS}s ($engine)"
   deadline=$((SECONDS + SLICE_SECONDS))
+  stalls=0
   # A fuzzer without fork mode stops at its first crash: prune right away and restart it,
   # so one shallow oracle cannot block the rest of the slice.
   while ((SECONDS < deadline)); do
@@ -187,16 +281,27 @@ for ((slice = 1; slice <= SLICES; slice++)); do
           >> "$work/slice_$slice.log" 2>&1 || true
         crashes=("$work"/afl/*/crashes/id:*) ;;
       go)
-        touch "$work/stamp"
+        : > "$work/go_before"
+        [[ ! -d $go_dir ]] || find "$go_dir" -maxdepth 1 -type f -exec basename {} \; | sort > "$work/go_before"
         go test "$go_pkg" -run='^$' -fuzz="^$go_fuzz\$" -fuzztime="${left}s" >> "$work/slice_$slice.log" 2>&1 || true
-        # Take the new failing input out of testdata/, or every later run would stop on it at once.
-        [[ ! -d $go_dir ]] || find "$go_dir" -maxdepth 1 -type f -newer "$work/stamp" -exec mv -t "$crashdir" {} +
+        # Take only newly created failing inputs out of testdata/, or every later run would stop on them at once.
+        if [[ -d $go_dir ]]; then
+          while IFS= read -r gf; do
+            [[ -n $gf ]] || continue
+            grep -qxF -- "$gf" "$work/go_before" || mv "$go_dir/$gf" "$crashdir/"
+          done < <(find "$go_dir" -maxdepth 1 -type f -exec basename {} \;)
+        fi
         crashes=("$crashdir"/*) ;;
     esac
     collect "$slice"
-    if ((SECONDS - start < 2 && left > 5 && n == before)); then
-      tail -n 20 "$work/slice_$slice.log" >&2
-      die "fuzzer exited at once without a new finding (broken command, or a crash that is already archived in $out and blocks fuzzing); see $work/slice_$slice.log"
+    if ((n > before)) || [[ -s $work/triggered ]]; then
+      stalls=0
+    elif ((deadline - SECONDS > 5)); then
+      stalls=$((stalls + 1))
+      if ((SECONDS - start < 2 || stalls >= 3)); then
+        tail -n 20 "$work/slice_$slice.log" >&2
+        die "fuzzer exited early without a new finding (broken command, or a crash that is already archived in $out and blocks fuzzing); see $work/slice_$slice.log"
+      fi
     fi
   done
 done

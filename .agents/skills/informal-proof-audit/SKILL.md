@@ -11,6 +11,11 @@ every assumption to be written down. The steps you cannot justify from the code 
 the bugs are. Each such step becomes a claim, and you attack each claim with a concrete
 input.
 
+If the user gave you specific invariants, safety properties or theorems to prove (informed
+mode), make those your main theorems first—human-supplied invariants make falsification
+dramatically more effective. Otherwise (blind mode), derive the theorems from the code,
+docs and callers.
+
 Work one component at a time: one module, parser or state machine. For many components,
 run one pass per component.
 
@@ -47,7 +52,10 @@ functional correctness (round-trip, output matches the spec), state-machine lega
 authorization ordering, and arithmetic range. In memory-safe languages a bounds error is a
 panic or exception instead of corruption, so also prove which errors can escape, and that
 no value is `null`/`None`/`undefined` or of an unexpected runtime type where the code
-assumes otherwise. Each proof step cites the code that supports it (`file:line`).
+assumes otherwise. For compilers, type checkers or verifiers, state soundness as the main
+theorem ("no accepted program violates safety at run time"); a counterexample is a small
+program accepted by the checker that misbehaves when run. Each proof step cites the code
+that supports it (`file:line`).
 
 ## 2. Audit every step against the source
 

@@ -1,12 +1,12 @@
 # logic-bugs-skills
 
 Six Agent Skills for finding logic bugs without a general-purpose bug oracle. Each one uses
-the agent's own reasoning as the oracle. Four follow the workflow from Anthropic's
-December 2026 research on discovering logic bugs. `mutation-test-audit` is an addition in
-the same spirit, and `logic-bugs-setup` prepares a repository for all of them. They target
-any coding agent that implements the open Agent Skills spec (`SKILL.md` directories) and
-can run local shell commands: Google Antigravity, Claude Code, OpenAI Codex and Pi
-(`pi-coding-agent`).
+the agent's own reasoning as the oracle. Four follow the workflow from
+[Anthropic's December 2026 research on discovering logic bugs](https://www.anthropic.com/research/finding-logic-bugs).
+`mutation-test-audit` is an addition in the same spirit, and `logic-bugs-setup` prepares a
+repository for all of them. They target any coding agent that implements the open Agent
+Skills spec (`SKILL.md` directories) and can run local shell commands: Google Antigravity,
+Claude Code, OpenAI Codex and Pi (`pi-coding-agent`).
 
 | Skill | Technique | Wall clock |
 |---|---|---|
@@ -20,9 +20,10 @@ can run local shell commands: Google Antigravity, Claude Code, OpenAI Codex and 
 In the benchmark from that research, pure agentic review (11/21 blind, 20/21 informed) and
 informal proofs (8/21 blind, 21/21 informed) beat the fuzzing and symbolic-execution
 pipelines. The fixed harness interfaces of the pipelines limit what hypotheses the agent
-can test. Start with `agentic-logic-review` or `informal-proof-audit`. Use the two 8-hour
-pipelines for full coverage across the methods. Mutation testing was not part of that
-benchmark.
+can test. Start with `agentic-logic-review` or `informal-proof-audit` (passing any known
+invariants or security properties when you have them, since informed runs score 20–21/21).
+Use the two 8-hour pipelines for full coverage across the methods. Mutation testing was not
+part of that benchmark.
 
 ## Language support
 
@@ -38,6 +39,29 @@ benchmark.
 Go, JavaScript/TypeScript and C# have no maintained symbolic executor that runs from a
 shell. `symexec-harness` says so and points to the fuzzer. Review and proof need only the
 project's own build, so they also work for languages this table does not list.
+
+## Platforms
+
+- **Linux (Debian/Ubuntu, Arch, Fedora/RHEL, openSUSE):** Full support for all six skills
+  and scripts. Package names for `clang` + `compiler-rt`, `afl++`, `gdb` and `tmux` follow
+  your distro's package manager. Mull ships apt packages for Debian/Ubuntu only; use
+  `universalmutator` or a container on Arch/Fedora/openSUSE.
+- **macOS:** All three scripts avoid GNU-only `sed -i`, `mv -t`, `realpath --relative-to`
+  and `sha256sum`, and auto-detect `gtimeout` from `brew install coreutils`. Apple Clang
+  omits libFuzzer, so install `brew install llvm` for C/C++ libFuzzer. Mull is available
+  via its Homebrew tap; AFL++ is Linux-focused (best run in Linux or a container).
+- **Windows:**
+  - **WSL2 (recommended):** Full support for all six skills, all tools (including AFL++,
+    Atheris, Kani, mutmut, Mull, tmux and Docker Desktop KLEE), and Git symlinks.
+  - **Native Windows:** `agentic-logic-review`, `informal-proof-audit`, and most of
+    `mutation-test-audit` (StrykerJS, Stryker.NET, `cargo-mutants`, `gremlins`,
+    `universalmutator`) work directly in PowerShell or cmd. The bash scripts run under Git
+    Bash/MSYS2 for native tools (`go test -fuzz`, Jazzer.js, SharpFuzz + `libfuzzer-dotnet.exe`,
+    LLVM Clang libFuzzer, CrossHair, angr) and auto-detect `.venv/Scripts/python.exe`.
+    POSIX-only tools (`AFL++`, `Atheris`, `Kani`, `mutmut`, `Mull`, `tmux`, and Docker
+    KLEE's POSIX uid/path mounts) require WSL2. Note: on native Windows without Developer
+    Mode or `git config core.symlinks true`, `.claude/skills` checks out as a text file
+    rather than a symlink—use `npx skills add` or copy `.agents/skills` to `.claude/skills`.
 
 ## Setting up a target repository
 
@@ -62,7 +86,7 @@ commands, asks before every install, and hands you the commands that need root.
   fuzz-oracle-loop/        SKILL.md, scripts/hourly_prune_loop.sh
   symexec-harness/         SKILL.md, scripts/run_klee_or_angr.sh
 .claude/skills -> ../.agents/skills   (Claude Code)
-.claude/settings.json      allows the two long-running scripts and tmux
+.claude/settings.json      allows check_tools.sh, the two long-running scripts and tmux
 .codex/config.toml         approval_policy = on-request, sandbox_mode = workspace-write
 artifacts/pocs/<technique>/  PoCs: input + repro .sh + observed .out + .expected
 artifacts/proofs/            <component>_proof.md from informal-proof-audit
@@ -85,13 +109,13 @@ working directory the agent runs in. The `artifacts/` tree here is the template.
 the repo you want to audit; add `-g` to install for every project:
 
 ```bash
-npx skills add Dakraid/logic-bugs-skill                      # choose skills and agents
-npx skills add Dakraid/logic-bugs-skill --skill '*' -y       # all six, detected agents
-npx skills add Dakraid/logic-bugs-skill --list               # only show what is there
+npx skills add Dakraid/logic-bugs-skills                      # choose skills and agents
+npx skills add Dakraid/logic-bugs-skills --skill '*' -y       # all six, detected agents
+npx skills add Dakraid/logic-bugs-skills --list               # only show what is there
 ```
 
 A fork, any other Git URL or a local checkout path works in place of
-`Dakraid/logic-bugs-skill`. The CLI finds the six skills in
+`Dakraid/logic-bugs-skills`. The CLI finds the six skills in
 `.agents/skills/`, copies each one with its `scripts/` (the executable bits survive), and
 links it into every chosen agent's skill directory. It does not install `.claude/settings.json`,
 `.codex/config.toml` or the `artifacts/` template; the skills create `artifacts/` themselves.
@@ -159,10 +183,13 @@ Notes:
   from the Antigravity CLI (`agy`) or a background terminal, so IDE session timeouts do not
   kill the 8-hour runs.
 - **Claude Code** reads `.claude/skills/` through the symlink. `.claude/settings.json`
-  allows the two long-running scripts and `tmux new-session -d -s fuzz-oracle|symexec`. Run
-  the 8-hour jobs in tmux and have Claude inspect `artifacts/pocs/` when they finish. Note:
-  allowing the scripts or these tmux sessions means allowing whatever `--build` command or
-  session command the agent passes. Only use this in repos where you accept that.
+  allows `check_tools.sh`, the two long-running scripts and
+  `tmux new-session -d -s fuzz-oracle|symexec|mutation`. Run the long jobs in tmux and have
+  Claude inspect `artifacts/pocs/` when they finish. Note: allowing the long-running scripts
+  or these tmux sessions means allowing whatever `--build` command or session command the
+  agent passes. Only use this in repos where you accept that. Also note that commands
+  prefixed with env vars (`SLICES=1 ...`, `PYTHON=...`) will still prompt for approval when
+  run directly outside tmux.
 - **OpenAI Codex** loads `.agents/skills/` on its own. Call a skill explicitly with
   `$logic-bugs-setup`, `$agentic-logic-review`, `$informal-proof-audit`,
   `$mutation-test-audit`, `$fuzz-oracle-loop` or `$symexec-harness`.
@@ -178,16 +205,19 @@ Notes:
 
 `tests/selftest.sh` runs the scripts on seeded toy bugs in a temp dir and skips the parts
 whose tool is missing:
-- every `SKILL.md` has a `name` equal to its directory and a `description` of at most
-  1024 characters, so `npx skills add` and the spec accept it;
-- `check_tools.sh` detects the languages of a probe repo;
-- libFuzzer prune loop: the fired INV_01 is pruned, INV_02 and INV_10 survive, a rerun with
-  restored oracles prunes again, and an oracle wrapped over two lines is rejected;
+- every `SKILL.md` has a `name` equal to its directory, `license: MPL-2.0`, at most 500 lines
+  and a `description` of at most 1024 characters, so `npx skills add` and the spec accept it;
+- `check_tools.sh` detects the languages of a probe repo, resolves relative `PYTHON=` paths
+  and handles workspace-hoisted Node tools;
+- libFuzzer prune loop: the fired INV_01 is pruned, INV_02 and INV_10 survive, plain comments
+  mentioning `LLM_ORACLE_ID` are allowed, nested `--work` does not mis-exclude source dirs,
+  a rerun with restored oracles prunes again, a blocking non-oracle crash exits early, and an
+  oracle wrapped over two lines is rejected;
 - AFL++ prune loop: the fired oracle is pruned;
 - Go prune loop: two oracles are pruned within one slice, and no failing input is left in
   `testdata/`;
-- KLEE (native or Docker) and angr each find the seeded off-by-one, and the input reproduces
-  on the native binary.
+- KLEE (native or Docker) and angr each find the seeded off-by-one, produce `index.tsv`,
+  reproduce on the native binary, and KLEE refuses to silently reuse an existing `klee-out`.
 
 Also checked by hand, on toy targets: the prune loop with Atheris, cargo-fuzz, Jazzer.js
 4.0 and SharpFuzz 2.3 (all with `LIBFUZZER_FLAGS=` except cargo-fuzz); KLEE on a C++

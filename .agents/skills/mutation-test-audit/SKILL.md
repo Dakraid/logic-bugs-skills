@@ -63,7 +63,7 @@ narrow the scope or start it in the background:
 | Stryker.NET | in the test project's directory: `dotnet stryker -m "**/Parser.cs" -r json -r cleartext` | `StrykerOutput/<time>/reports/mutation-report.json` |
 | cargo-mutants | `cargo mutants -f src/parser.rs` | `mutants.out/missed.txt`; diffs in `mutants.out/diff/` |
 | gremlins | from the module root: `gremlins unleash -S lc --output=gremlins.json ./internal/parser` | `LIVED` and `NOT COVERED` lines with `file:line:col` |
-| Mull | build the tests with `clang-N -fpass-plugin=/usr/lib/mull-ir-frontend-N -g -grecord-command-line`, then `mull-runner ./test_bin` | `warning: Survived: Replaced >= with > [cxx_ge_to_gt]` lines |
+| Mull | scope via `mull.yml` (`includePaths: [src/parser]`), build with `clang-N -O0 -fpass-plugin=/usr/lib/mull-ir-frontend-N -g -grecord-command-line`, then `mull-runner-N ./test_bin` (or `mull-runner`) | `warning: Survived: Replaced >= with > [cxx_ge_to_gt]` lines |
 | universalmutator | `mutate src/foo.c --mutantDir mutants --noCheck`, then `analyze_mutants src/foo.c "make -s && make -s test" --mutantDir mutants --timeout 60` | `notkilled.txt`; `diff src/foo.c mutants/foo.mutant.N.c` |
 
 Notes per tool:
@@ -79,8 +79,10 @@ Notes per tool:
 - **gremlins** runs only the tests of the mutant's own package, so a mutant that another
   package's tests would catch is reported `LIVED`. It prints no diff: read the source at
   the reported position; the mutator name says what changed.
-- **Mull:** clang's major version must match the plugin's. On macOS the plugin is under
-  `/opt/homebrew/lib`.
+- **Mull:** clang's major version must match the plugin's; Debian/Ubuntu packages install
+  versioned `mull-runner-N`, and `-O0` keeps IR mutants aligned with source lines. On macOS
+  the plugin is under `/opt/homebrew/lib`. Compile source files separately before linking
+  when using `-grecord-command-line`.
 - **universalmutator** copies each mutant over the source file and restores it afterwards.
   If a run is killed, restore from `foo.c.um.backup`. It is regex-based and works for most
   languages, so it also covers one the table does not list.

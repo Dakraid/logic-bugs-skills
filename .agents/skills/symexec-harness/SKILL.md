@@ -33,10 +33,10 @@ where a fuzzer is not. angr on a Go or .NET binary is not worth trying: the runt
 defeats it.
 
 KLEE runs natively when `klee` is on PATH, otherwise in Docker (`klee/klee:3.1`, LLVM 13).
-In Docker the harness and its sources must be under the current directory. A newer image
-works through `KLEE_IMAGE=`, but for C++ it then needs `KLEE_LIBCXX_INCLUDE` set to that
-image's libc++ include dir. angr and CrossHair need `PYTHON=` set to an interpreter that
-can import them.
+In Docker the harness, extra sources and `--work` must be under the current directory. A
+newer image works through `KLEE_IMAGE=`, but for C++ it then needs `KLEE_LIBCXX_INCLUDE`
+set to that image's libc++ include dir. angr and CrossHair need `PYTHON=` set to an
+interpreter that can import them.
 
 To see what is installed, run `scripts/check_tools.sh` of the `logic-bugs-setup` skill. It
 is installed next to this skill's directory; if it is not there, the table above is all you
@@ -179,7 +179,7 @@ First do a short trial (`TIMEOUT=300`) to catch harness errors. Output goes to
 `.symexec-work/<harness>-<timestamp>/`:
 - `klee-out/`: the raw KLEE output (`angr.log`, `crosshair.log` or `kani.log` for the others);
 - `candidates/*.bin`: one file per failing state and symbolic object, listed in `index.tsv`
-  with the error kind and message (KLEE and angr; for CrossHair and Kani you write them);
+  (KLEE and angr; for CrossHair and Kani you write them);
 - with `--replay`: also `*.out` (native output and exit code) and `*.sh` (relocatable repro).
 
 ## 3. Confirm on the native binary and save PoCs
@@ -196,8 +196,9 @@ For each candidate:
 
 ```bash
 mkdir -p artifacts/pocs/symexec
-for ext in bin sh out; do cp .symexec-work/<run>/candidates/test000001.assert.input.$ext artifacts/pocs/symexec/poc_001.$ext; done
-sed -i 's/test000001.assert.input.bin/poc_001.bin/' artifacts/pocs/symexec/poc_001.sh
+for ext in bin out; do cp .symexec-work/<run>/candidates/test000001.assert.input.$ext artifacts/pocs/symexec/poc_001.$ext; done
+sed 's/test000001\.assert\.input\.bin/poc_001.bin/' .symexec-work/<run>/candidates/test000001.assert.input.sh > artifacts/pocs/symexec/poc_001.sh
+chmod +x artifacts/pocs/symexec/poc_001.sh
 ```
 
 Add `poc_NNN.expected`: what the correct behavior is and why (cite the evidence).

@@ -56,6 +56,24 @@ done
 die() { echo "run_klee_or_angr: $*" >&2; exit 1; }
 log() { echo "[$(date '+%F %T')] $*"; }
 
+if command -v timeout >/dev/null 2>&1; then
+  TIMEOUT_BIN=timeout
+elif command -v gtimeout >/dev/null 2>&1; then
+  TIMEOUT_BIN=gtimeout
+else
+  die "timeout not found (install coreutils; on macOS: brew install coreutils)"
+fi
+
+abs_path() {
+  if command -v realpath >/dev/null 2>&1; then
+    realpath "$1"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1"
+  else
+    (cd "$(dirname "$1")" && printf '%s/%s\n' "$(pwd -P)" "$(basename "$1")")
+  fi
+}
+
 [[ -f $harness ]] || { usage >&2; die "harness not found: ${harness:-<none>}"; }
 [[ -z $replay || $replay == *@@* ]] || die "--replay must contain @@"
 if [[ -z $engine ]]; then
@@ -68,21 +86,26 @@ log "engine=$engine timeout=${TIMEOUT}s work=$work"
 
 case $engine in
   klee)
+    [[ ! -e $work/klee-out ]] || die "$work/klee-out already exists; remove it or pass a fresh --work dir"
     if command -v klee >/dev/null; then
       kx=()
       inc=${KLEE_INCLUDE:-$(dirname "$(dirname "$(command -v klee)")")/include}
       cxxinc=${KLEE_LIBCXX_INCLUDE:-}
     else
       command -v docker >/dev/null || die "klee not on PATH and docker missing (docker pull $KLEE_IMAGE)"
+      pwd_real=$(abs_path "$PWD")
       # Same path inside the container, so every relative and absolute path still resolves.
-      kx=(docker run --rm -i -u "$(id -u):$(id -g)" -v "$PWD:$PWD" -w "$PWD" "$KLEE_IMAGE")
+      kx=(docker run --rm -i -u "$(id -u):$(id -g)" -v "$pwd_real:$pwd_real" -w "$pwd_real" "$KLEE_IMAGE")
       inc=${KLEE_INCLUDE:-/home/klee/klee_src/include}
       cxxinc=${KLEE_LIBCXX_INCLUDE:-/tmp/libc++-install-130/include/c++/v1}
-      [[ $(realpath "$harness") == "$PWD"/* ]] || die "with docker, the harness must live under \$PWD"
+      for p in "$harness" "${srcs[@]}" "$work"; do
+        rp=$(abs_path "$p")
+        [[ $rp == "$pwd_real" || $rp == "$pwd_real"/* ]] || die "with docker, every input and --work must live under \$PWD ($p)"
+      done
     fi
     bc=$harness kcxx=()
     if [[ $harness != *.bc ]]; then
-      mkdir -p "$work/bc"; i=0
+      rm -rf "$work/bc" && mkdir -p "$work/bc"; i=0
       for s in "$harness" "${srcs[@]}"; do
         i=$((i + 1)); cc=(clang)
         if [[ $s != *.c ]]; then
@@ -98,12 +121,13 @@ case $engine in
     fi
     rc=0
     # KLEE stops itself 2 min early so it can flush; timeout is the hard cap.
-    timeout -s INT -k 120 "$TIMEOUT" "${kx[@]}" klee --output-dir="$work/klee-out" --libc=uclibc "${kcxx[@]}" --emit-all-errors \
+    "$TIMEOUT_BIN" -s INT -k 120 "$TIMEOUT" "${kx[@]}" klee --output-dir="$work/klee-out" --libc=uclibc "${kcxx[@]}" --emit-all-errors \
       --max-time="$((TIMEOUT > 240 ? TIMEOUT - 120 : TIMEOUT))s" "${eargs[@]}" "$bc" 2>&1 | tee "$work/klee.log" || rc=$?
     log "klee exit=$rc"
+    [[ -d $work/klee-out ]] || die "klee failed before creating $work/klee-out (exit $rc); see $work/klee.log"
     # Every error state has testN.ktest plus testN.<kind>.err; dump each symbolic object.
     python3 -I - "$work/klee-out" "$cand" <<'PY'
-import glob, os, struct, sys
+import glob, os, re, struct, sys
 kout, cand = sys.argv[1:]
 
 def objects(path):
@@ -128,12 +152,20 @@ def objects(path):
         out.append((name, blob()))
     return out
 
-with open(os.path.join(cand, "index.tsv"), "a") as idx:
+idx_path = os.path.join(cand, "index.tsv")
+new_idx = not os.path.exists(idx_path)
+with open(idx_path, "a") as idx:
+    if new_idx:
+        idx.write("file\tkind\tmessage\n")
     for err in sorted(glob.glob(os.path.join(kout, "test*.*.err"))):
         test, kind = os.path.basename(err).split(".")[:2]
         msg = open(err, errors="replace").readline().strip()
-        for name, data in objects(os.path.join(kout, test + ".ktest")):
-            f = f"{test}.{kind}.{name}.bin"
+        ktest = os.path.join(kout, test + ".ktest")
+        if not os.path.exists(ktest):
+            continue
+        for name, data in objects(ktest):
+            safe = re.sub(r"[^A-Za-z0-9._-]", "_", name) or "obj"
+            f = f"{test}.{kind}.{safe}.bin"
             open(os.path.join(cand, f), "wb").write(data)
             idx.write(f"{f}\t{kind}\t{msg}\n")
 PY
@@ -141,21 +173,29 @@ PY
   angr)
     "$PYTHON" -c 'import angr' 2>/dev/null || die "$PYTHON cannot import angr; set PYTHON to a venv with angr"
     rc=0
-    timeout -s INT -k 60 "$TIMEOUT" "$PYTHON" "$harness" "$cand" "${eargs[@]}" 2>&1 | tee "$work/angr.log" || rc=$?
+    "$TIMEOUT_BIN" -s INT -k 60 "$TIMEOUT" "$PYTHON" "$harness" "$cand" "${eargs[@]}" 2>&1 | tee "$work/angr.log" || rc=$?
     log "angr harness exit=$rc"
+    if [[ ! -f $cand/index.tsv ]]; then
+      printf 'file\tkind\tmessage\n' > "$cand/index.tsv"
+      shopt -s nullglob
+      for af in "$cand"/*.bin; do
+        printf '%s\tangr\tharness state\n' "$(basename "$af")" >> "$cand/index.tsv"
+      done
+    fi
     ;;
   crosshair)
     "$PYTHON" -c 'import crosshair' 2>/dev/null || die "$PYTHON cannot import crosshair; set PYTHON to a venv with crosshair-tool"
     rc=0
-    timeout -s INT -k 60 "$TIMEOUT" "$PYTHON" -m crosshair check --analysis_kind=asserts "${eargs[@]}" "$harness" \
+    "$TIMEOUT_BIN" -s INT -k 60 "$TIMEOUT" "$PYTHON" -m crosshair check --analysis_kind=asserts "${eargs[@]}" "$harness" \
       2>&1 | tee "$work/crosshair.log" || rc=$?
     log "crosshair exit=$rc; counterexamples are call expressions in $work/crosshair.log; write each as a byte input under $cand/ and replay it on the native binary by hand"
     ;;
   kani)
-    command -v cargo-kani >/dev/null || die "cargo-kani not found (cargo install --locked kani-verifier && cargo kani setup)"
+    command -v cargo-kani >/dev/null || cargo kani --version >/dev/null 2>&1 \
+      || die "cargo-kani not found (cargo install --locked kani-verifier && cargo kani setup)"
     rc=0
-    # shortcut: this engine was written from the Kani docs and not run (Kani was not installed); verify on first use.
-    timeout -s INT -k 60 "$TIMEOUT" cargo kani -Z concrete-playback --concrete-playback=print "${eargs[@]}" \
+    # Untested in selftest (requires Kani); written from Kani docs.
+    "$TIMEOUT_BIN" -s INT -k 60 "$TIMEOUT" cargo kani -Z concrete-playback --concrete-playback=print "${eargs[@]}" \
       2>&1 | tee "$work/kani.log" || rc=$?
     log "kani exit=$rc; each failed check prints a concrete playback test in $work/kani.log; turn its values into a byte input under $cand/ and replay it on the native binary by hand"
     ;;
@@ -168,7 +208,7 @@ log "${#inputs[@]} concrete input(s) in $cand"
 if [[ -n $replay ]]; then
   for f in "${inputs[@]}"; do
     b=${f%.bin}; rc=0
-    timeout "$REPLAY_TIMEOUT" bash -c "${replay//@@/$(printf %q "$f")}" > "$b.out" 2>&1 || rc=$?
+    "$TIMEOUT_BIN" "$REPLAY_TIMEOUT" bash -c "${replay//@@/$(printf %q "$f")}" > "$b.out" 2>&1 || rc=$?
     printf '\n--- observed exit on native binary: %s ---\n' "$rc" >> "$b.out"
     printf '#!/usr/bin/env bash\n# Run from the target repo root against the UNMODIFIED native binary.\nf="$(dirname "$0")/%s"\n%s\n' \
       "$(basename "$f")" "${replay//@@/\"\$f\"}" > "$b.sh"

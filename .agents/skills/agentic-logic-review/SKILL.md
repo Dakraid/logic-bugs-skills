@@ -10,6 +10,11 @@ You read the code, form hypotheses about where it breaks, and test each one by r
 the real program. You change nothing in the target: no instrumentation, no patched checks.
 The rule that matters most: **there is no finding without an executable PoC.**
 
+If the user supplied specific invariants, security properties or threat assumptions
+(informed mode), test those first—targeted invariant checks are far more reliable than
+blind discovery. Otherwise (blind mode), infer the invariants from the code, specs and
+callers yourself.
+
 This needs only the project's normal toolchain. If the target does not build or you cannot
 tell how to build it, use the `logic-bugs-setup` skill if it is installed, or ask the user
 for the build command. Do not guess a build and review something the project does not ship.
@@ -30,7 +35,7 @@ Before testing anything, write `artifacts/pocs/agentic-review/MAP.md` covering:
   disagreements are bugs.
 
 List concrete hypotheses ranked by likely impact: H1, H2, …. Each one names a location and
-the input shape that should trigger it.
+the input shape that should trigger it. Put user-supplied invariants at the top.
 
 ## 2. Build the unmodified target
 

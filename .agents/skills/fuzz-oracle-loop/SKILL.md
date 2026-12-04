@@ -28,7 +28,7 @@ Wall-clock time: about 8 hours. Start the loop in the background (step 5) and tr
 | Rust | cargo-fuzz | `cargo install cargo-fuzz && rustup toolchain install nightly` |
 | Go | `go test -fuzz` | built into Go ≥ 1.18 |
 | Python | Atheris | `pip install atheris` into the venv that can import the target |
-| JavaScript/TypeScript | Jazzer.js | `npm install --save-dev @jazzer.js/core` |
+| JavaScript/TypeScript | Jazzer.js | `npm install --no-save @jazzer.js/core` |
 | C# | SharpFuzz + libfuzzer-dotnet | `dotnet tool install --global SharpFuzz.CommandLine`, `dotnet add package SharpFuzz` in the fuzz project, and the `libfuzzer-dotnet` driver from its releases page |
 
   To see what is missing, run `scripts/check_tools.sh` of the `logic-bugs-setup` skill. It
@@ -109,6 +109,9 @@ If there is no fuzz target, write one and feed the input to the entry point you 
 | JavaScript/TypeScript | `module.exports.fuzz = function (data /* Buffer */) { … };`. Jazzer.js runs JavaScript: compile TypeScript first and fuzz the emitted file |
 | C# | a console project whose `Main` calls `Fuzzer.LibFuzzer.Run(span => { … });`. Catch only the exceptions the API documents |
 
+Seed `corpus/` (or `--corpus`) with a handful of small valid inputs from the project's test
+fixtures so the fuzzer gets past header validation and exercises deeper logic quickly.
+
 ## 3. Build and smoke-test
 
 Build once by hand, e.g.
@@ -128,25 +131,26 @@ fix or delete it and record why in ORACLES.md. Then `rm -rf .fuzz-oracle-smoke`,
 ## 4. Script reference
 
 ```
-hourly_prune_loop.sh --build CMD --fuzz CMD [--src PATH]... [--replay 'CMD @@']
-                     [--engine libfuzzer|afl|go] [--afl-target 'CMD @@']
-                     [--go-fuzz FuzzName] [--go-pkg ./pkg]
-                     [--corpus DIR] [--out DIR] [--work DIR]
+[ENV...] hourly_prune_loop.sh --build CMD --fuzz CMD [--src PATH]... [--replay 'CMD @@']
+                              [--engine libfuzzer|afl|go] [--afl-target 'CMD @@']
+                              [--go-fuzz FuzzName] [--go-pkg ./pkg]
+                              [--corpus DIR] [--out DIR] [--work DIR]
 env: SLICES=8 SLICE_SECONDS=3600 REPLAY_TIMEOUT=30 LIBFUZZER_FLAGS="-fork=1 -ignore_crashes=1 ..."
 ```
 
 `--build` is run first and again after every prune. `--src` limits where the script looks
-for oracle lines; pass the directories that hold them.
+for oracle lines; pass the directories that hold them. Any env setting (such as
+`LIBFUZZER_FLAGS=`) goes **before** the script path.
 
-| Fuzzer | Flags |
-|---|---|
-| libFuzzer (C/C++) | `--build 'clang -g -O1 -fsanitize=fuzzer,undefined … -o fuzz_target' --fuzz ./fuzz_target` |
-| AFL++ (C/C++) | `--engine afl --build 'afl-clang-fast -g -O1 … -o target' --afl-target './target @@'` (omit `@@` if the target reads stdin) |
-| cargo-fuzz | `--build 'cargo +nightly fuzz build x' --fuzz 'cargo +nightly fuzz run x --' --replay 'cargo +nightly fuzz run x @@'` |
-| Go | `--engine go --build 'go vet ./pkg' --go-fuzz FuzzX --go-pkg ./pkg` |
-| Atheris | `LIBFUZZER_FLAGS= --build 'python -m py_compile fuzz_x.py' --fuzz 'python fuzz_x.py'` |
-| Jazzer.js | `LIBFUZZER_FLAGS= --build 'npm run build' --fuzz 'npx jazzer ./fuzz_x --sync --'` (plain JavaScript: `--build 'node --check src/x.js'`; drop `--sync` for an async target) |
-| SharpFuzz | `LIBFUZZER_FLAGS= --build '<publish and instrument, see below>' --fuzz './libfuzzer-dotnet --target_path=dotnet --target_arg=bin/Fuzz.dll'` |
+| Fuzzer | Leading env | Flags |
+|---|---|---|
+| libFuzzer (C/C++) | *(default)* | `--build 'clang -g -O1 -fsanitize=fuzzer,undefined … -o fuzz_target' --fuzz ./fuzz_target` |
+| AFL++ (C/C++) | *(default)* | `--engine afl --build 'afl-clang-fast -g -O1 … -o target' --afl-target './target @@'` (omit `@@` if the target reads stdin) |
+| cargo-fuzz | *(default)* | `--build 'cargo +nightly fuzz build x' --fuzz 'cargo +nightly fuzz run x --' --replay 'cargo +nightly fuzz run x @@'` |
+| Go | *(default)* | `--engine go --build 'go vet ./pkg' --go-fuzz FuzzX --go-pkg ./pkg` |
+| Atheris | `LIBFUZZER_FLAGS=` | `--build 'python -m py_compile fuzz_x.py' --fuzz 'python fuzz_x.py'` |
+| Jazzer.js | `LIBFUZZER_FLAGS=` | `--build 'npm run build' --fuzz 'npx jazzer ./fuzz_x --sync --'` (plain JS: `--build 'node --check src/x.js'`; drop `--sync` for an async target) |
+| SharpFuzz | `LIBFUZZER_FLAGS=` | `--build '<publish and instrument, see below>' --fuzz './libfuzzer-dotnet --target_path=dotnet --target_arg=bin/Fuzz.dll'` |
 
 SharpFuzz build command: `dotnet publish Fuzz.csproj -c Release -o bin && sharpfuzz bin/<Target>.dll`.
 `sharpfuzz` rewrites the DLL in place, so instrument the library under test, not `Fuzz.dll`,
@@ -169,7 +173,7 @@ script moves it out of `testdata/fuzz/`, and the repro copies it back for one ru
 
 Crashes with no oracle ID (sanitizer findings, panics, uncaught exceptions) are archived
 but nothing is pruned. With a fuzzer that stops at the first crash, such a crash can block
-the run: the script exits when the fuzzer dies at once without a new finding. Triage that
+the run: the script exits when the fuzzer dies early without a new finding. Triage that
 PoC, then fix or guard the crash on your audit branch and start the loop again.
 `index.tsv` and `pruned.tsv` in the out dir record everything.
 

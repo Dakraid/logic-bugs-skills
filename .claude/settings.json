@@ -1,12 +1,15 @@
 {
   "permissions": {
     "allow": [
+      "Bash(.claude/skills/logic-bugs-setup/scripts/check_tools.sh:*)",
+      "Bash(.agents/skills/logic-bugs-setup/scripts/check_tools.sh:*)",
       "Bash(.claude/skills/fuzz-oracle-loop/scripts/hourly_prune_loop.sh:*)",
       "Bash(.agents/skills/fuzz-oracle-loop/scripts/hourly_prune_loop.sh:*)",
       "Bash(.claude/skills/symexec-harness/scripts/run_klee_or_angr.sh:*)",
       "Bash(.agents/skills/symexec-harness/scripts/run_klee_or_angr.sh:*)",
       "Bash(tmux new-session -d -s fuzz-oracle:*)",
       "Bash(tmux new-session -d -s symexec:*)",
+      "Bash(tmux new-session -d -s mutation:*)",
       "Bash(tmux capture-pane:*)",
       "Bash(tmux has-session:*)"
     ]
