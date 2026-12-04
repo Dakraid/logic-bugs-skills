@@ -85,13 +85,13 @@ working directory the agent runs in. The `artifacts/` tree here is the template.
 the repo you want to audit; add `-g` to install for every project:
 
 ```bash
-npx skills add <owner>/logic-bugs-skills                      # choose skills and agents
-npx skills add <owner>/logic-bugs-skills --skill '*' -y       # all six, detected agents
-npx skills add <owner>/logic-bugs-skills --list               # only show what is there
+npx skills add Dakraid/logic-bugs-skill                      # choose skills and agents
+npx skills add Dakraid/logic-bugs-skill --skill '*' -y       # all six, detected agents
+npx skills add Dakraid/logic-bugs-skill --list               # only show what is there
 ```
 
-Replace `<owner>/logic-bugs-skills` with where this repository is hosted: a GitHub
-`owner/repo`, any Git URL, or a local checkout path. The CLI finds the six skills in
+A fork, any other Git URL or a local checkout path works in place of
+`Dakraid/logic-bugs-skill`. The CLI finds the six skills in
 `.agents/skills/`, copies each one with its `scripts/` (the executable bits survive), and
 links it into every chosen agent's skill directory. It does not install `.claude/settings.json`,
 `.codex/config.toml` or the `artifacts/` template; the skills create `artifacts/` themselves.
@@ -193,8 +193,8 @@ Also checked by hand, on toy targets: the prune loop with Atheris, cargo-fuzz, J
 4.0 and SharpFuzz 2.3 (all with `LIBFUZZER_FLAGS=` except cargo-fuzz); KLEE on a C++
 harness that uses `std::vector`; CrossHair; the scoped run commands of mutmut 3.10,
 StrykerJS, Stryker.NET, gremlins 0.7, cargo-mutants and universalmutator; and
-`npx skills add` (skills 1.10.1) from a local path and from a Git URL, installing all six
-skills and one skill alone.
+`npx skills add` (skills 1.10.1) from GitHub, from a local path and from a Git URL,
+installing all six skills and one skill alone.
 
 Not run: the Kani engine of `run_klee_or_angr.sh` and the Mull commands. Both are written
 from their documentation.
