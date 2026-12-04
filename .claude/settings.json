@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(.claude/skills/fuzz-oracle-loop/scripts/hourly_prune_loop.sh:*)",
+      "Bash(.agents/skills/fuzz-oracle-loop/scripts/hourly_prune_loop.sh:*)",
+      "Bash(.claude/skills/symexec-harness/scripts/run_klee_or_angr.sh:*)",
+      "Bash(.agents/skills/symexec-harness/scripts/run_klee_or_angr.sh:*)",
+      "Bash(tmux new-session -d -s fuzz-oracle:*)",
+      "Bash(tmux new-session -d -s symexec:*)",
+      "Bash(tmux capture-pane:*)",
+      "Bash(tmux has-session:*)"
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+.venv/
+.fuzz-oracle-work/
+.fuzz-oracle-smoke/
+.symexec-work/

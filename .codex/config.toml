@@ -1,0 +1,3 @@
+# Lets Codex compile targets and write PoCs under artifacts/ without leaving the workspace.
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
